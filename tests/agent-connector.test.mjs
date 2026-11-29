@@ -88,11 +88,11 @@ test('a wrong key cannot read or write', async () => {
   assert.equal(t.show().crew, null)
 })
 
-test('the key works as a Bearer token and lists three tools', async () => {
+test('the key works as a Bearer token and lists its tools', async () => {
   const t = setup()
   const key = (await t.createLink()).split('/').pop()
   const { body } = await t.rpc('/api/agent/mcp', 'tools/list', undefined, { authorization: `Bearer ${key}` })
-  assert.deepEqual(body.result.tools.map(x => x.name), ['list_shows', 'set_crew', 'add_maintenance_day'])
+  assert.deepEqual(body.result.tools.map(x => x.name), ['list_shows', 'set_crew', 'update_show', 'add_maintenance_day'])
 })
 
 test('set_crew writes only crew, logs once, and repeats safely', async () => {
@@ -150,4 +150,16 @@ test('plain HTTP endpoints work with the same key and reject bad ones', async ()
   assert.equal((await t.call('/api/agent/shows?start=2026-12-01&end=2026-12-31')).status, 401)
   assert.equal((await t.call('/api/agent/crew', { method: 'POST', headers: { authorization: 'Bearer nope' }, body: crewArgs })).status, 401)
   assert.equal((await t.call('/api/agent/crew', { method: 'POST', headers: bearer, body: { ...crewArgs, foh: ['Ghost'] } })).status, 400)
+})
+
+test('update_show changes only the fields sent', async () => {
+  const t = setup()
+  const path = await t.createLink()
+  const ok = await t.tool(path, 'update_show', { event_id: 1, call_time: '18:30' })
+  assert.deepEqual(ok.data.updated, ['call_time'])
+  const row = t.show()
+  assert.deepEqual([row.call_time, row.program, row.sound_requirements], ['18:30', 'Recital', '2 mics'])
+  assert.equal((await t.tool(path, 'update_show', { event_id: 99, call_time: '1' })).isError, true)
+  assert.equal((await t.tool(path, 'update_show', { event_id: 1 })).isError, true)
+  assert.equal((await t.tool(path, 'update_show', { event_id: 1, event_date: 'bad' })).isError, true)
 })

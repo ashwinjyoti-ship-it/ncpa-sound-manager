@@ -22,3 +22,7 @@ Example:
 ## Not covered
 Crew roster, venue list and settings (`/api/admin/...`) still need an admin login.
 The older agent-key links (`/api/agent/...`) still work but are no longer needed.
+
+## Agents that only have the MCP connector ("NCPA SOUND CALENDAR")
+Tools: `list_shows`, `set_crew`, `update_show` (call time, requirements, rider, notes, venue, any field), `add_maintenance_day`.
+`update_show` takes `event_id` plus only the fields to change.

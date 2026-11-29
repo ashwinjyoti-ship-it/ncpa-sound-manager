@@ -26,7 +26,7 @@ const nameList = { type: 'array', items: { type: 'string' } }
 const TOOLS = [
   {
     name: 'list_shows',
-    description: 'Shows between two dates (inclusive) with their current crew, plus the crew roster.',
+    description: 'Shows between two dates (inclusive) with their current crew, plus the crew roster. For searching by venue, crew or team use find_shows.',
     inputSchema: {
       type: 'object',
       properties: { start: { type: 'string', description: 'YYYY-MM-DD' }, end: { type: 'string', description: 'YYYY-MM-DD' } },
@@ -90,6 +90,31 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { events: { type: 'array', items: { type: 'object' } } }, required: ['events'] }
   },
   { name: 'delete_month', description: 'Delete every show in a month. Use carefully.', inputSchema: { type: 'object', properties: { month: { type: 'integer' }, year: { type: 'integer' } }, required: ['month', 'year'] } },
+  {
+    name: 'find_shows',
+    description: 'Search shows. All filters optional and combinable: venues (names or codes, e.g. "JBT"), crews (names), teams, dateFrom/dateTo (YYYY-MM-DD), hasRequirements (true/false), limit (default 500).',
+    inputSchema: { type: 'object', properties: { venues: { type: 'array', items: { type: 'string' } }, crews: { type: 'array', items: { type: 'string' } }, teams: { type: 'array', items: { type: 'string' } }, dateFrom: { type: 'string' }, dateTo: { type: 'string' }, hasRequirements: { type: 'boolean' }, limit: { type: 'integer' } } }
+  },
+  { name: 'get_show', description: 'One show by id, with all fields and any other dates of the same multi-date show.', inputSchema: { type: 'object', properties: { event_id: { type: 'integer' } }, required: ['event_id'] } },
+  {
+    name: 'check_availability',
+    description: 'Who is available, assigned or unavailable on one or more dates, plus the shows that day.',
+    inputSchema: { type: 'object', properties: { dates: { type: 'array', items: { type: 'string' }, description: 'YYYY-MM-DD dates' } }, required: ['dates'] }
+  },
+  { name: 'get_stats', description: 'Dashboard totals for a date range (defaults to the next 90 days).', inputSchema: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string' } } } },
+  { name: 'list_crew', description: 'Full crew roster including inactive members, with ids.', inputSchema: { type: 'object', properties: {} } },
+  { name: 'add_crew_member', description: 'Add a person to the crew roster. name is required; they can then be assigned to shows.', inputSchema: { type: 'object', properties: { name: { type: 'string' }, sort_order: { type: 'integer' }, active: { type: 'boolean' }, include_in_ai: { type: 'boolean' } }, required: ['name'] } },
+  { name: 'update_crew_member', description: 'Change a crew member. Send id plus only the fields to change.', inputSchema: { type: 'object', properties: { id: { type: 'integer' }, name: { type: 'string' }, sort_order: { type: 'integer' }, active: { type: 'boolean' }, include_in_ai: { type: 'boolean' } }, required: ['id'] } },
+  { name: 'remove_crew_member', description: 'Make a crew member inactive (past shows keep their name). Set permanent true to delete the row.', inputSchema: { type: 'object', properties: { id: { type: 'integer' }, permanent: { type: 'boolean' } }, required: ['id'] } },
+  { name: 'list_venues', description: 'All venues including inactive, with ids and codes.', inputSchema: { type: 'object', properties: {} } },
+  { name: 'add_venue', description: 'Add a venue. code is required (short name such as JBT); display_name is the full name.', inputSchema: { type: 'object', properties: { code: { type: 'string' }, display_name: { type: 'string' }, sort_order: { type: 'integer' }, active: { type: 'boolean' } }, required: ['code'] } },
+  { name: 'update_venue', description: 'Change a venue. Send id plus only the fields to change.', inputSchema: { type: 'object', properties: { id: { type: 'integer' }, code: { type: 'string' }, display_name: { type: 'string' }, sort_order: { type: 'integer' }, active: { type: 'boolean' } }, required: ['id'] } },
+  { name: 'remove_venue', description: 'Make a venue inactive. Set permanent true to delete it.', inputSchema: { type: 'object', properties: { id: { type: 'integer' }, permanent: { type: 'boolean' } }, required: ['id'] } },
+  {
+    name: 'add_show_multi_date',
+    description: 'Add one show that runs on several dates (one row per date, linked). dates is a list of YYYY-MM-DD; program and venue required; optional team, sound_requirements, call_time, foh_crew, stage_crew, rider, notes.',
+    inputSchema: { type: 'object', properties: { dates: { type: 'array', items: { type: 'string' } }, program: { type: 'string' }, venue: { type: 'string' }, team: { type: 'string' }, sound_requirements: { type: 'string' }, call_time: { type: 'string' }, foh_crew: { type: 'string' }, stage_crew: { type: 'string' }, rider: { type: 'string' }, notes: { type: 'string' } }, required: ['dates', 'program', 'venue'] }
+  },
   {
     name: 'add_maintenance_day',
     description: 'Add a Maintenance and Cleaning record for a date. Does nothing if that date already has one.',
@@ -257,11 +282,43 @@ const needIds = (args: Args) => {
   return args.event_ids
 }
 
+const only = (args: Args, keys: string[]) =>
+  Object.fromEntries(keys.filter(key => args[key] !== undefined).map(key => [key, args[key]]))
+const wholeNumber = (args: Args, field: string) => {
+  if (!Number.isInteger(args[field])) throw new ToolError(`${field} must be a whole number`)
+  return args[field]
+}
+const asList = (value: unknown) => (typeof value === 'string' ? [value] : value)
+const query = (params: Record<string, unknown>) => {
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) if (value !== undefined && value !== null && value !== '') search.set(key, String(value))
+  const text = search.toString()
+  return text ? `?${text}` : ''
+}
+
 const HANDLERS: Record<string, (c: Ctx, args: Args, linkId: number) => Promise<unknown>> = {
   list_shows: listShows,
   set_crew: setCrew,
   update_show: updateShow,
   add_show: addShow,
+  find_shows: forward('POST', () => '/api/events/filter', a => ({ ...only(a, ['dateFrom', 'dateTo', 'hasRequirements', 'sortBy', 'sortOrder', 'limit']), venues: asList(a.venues), crews: asList(a.crews), teams: asList(a.teams) })),
+  get_show: forward('GET', a => `/api/events/${wholeNumber(a, 'event_id')}`),
+  check_availability: forward('GET', a => {
+    const dates = asList(a.dates)
+    if (!Array.isArray(dates) || !dates.length) throw new ToolError('dates must be one or more YYYY-MM-DD dates')
+    dates.forEach(date => requireDate(date, 'dates'))
+    return `/api/crew-availability${query({ dates: dates.join(',') })}`
+  }),
+  get_stats: forward('GET', a => `/api/dashboard/stats${query({ from: a.from, to: a.to })}`),
+  list_crew: forward('GET', () => '/api/admin/crew'),
+  add_crew_member: forward('POST', () => '/api/admin/crew', a => only(a, ['name', 'sort_order', 'active', 'include_in_ai'])),
+  update_crew_member: forward('PUT', a => `/api/admin/crew/${wholeNumber(a, 'id')}`, a => only(a, ['name', 'sort_order', 'active', 'include_in_ai'])),
+  remove_crew_member: forward('DELETE', a => `/api/admin/crew/${wholeNumber(a, 'id')}${a.permanent === true ? '?hard=1' : ''}`),
+  list_venues: forward('GET', () => '/api/admin/venues'),
+  add_venue: forward('POST', () => '/api/admin/venues', a => only(a, ['code', 'display_name', 'sort_order', 'active'])),
+  update_venue: forward('PUT', a => `/api/admin/venues/${wholeNumber(a, 'id')}`, a => only(a, ['code', 'display_name', 'sort_order', 'active'])),
+  remove_venue: forward('DELETE', a => `/api/admin/venues/${wholeNumber(a, 'id')}${a.permanent === true ? '?hard=1' : ''}`),
+  add_show_multi_date: forward('POST', () => '/api/events/multi-date', a => only(a, ['dates', 'program', 'venue', 'team', 'sound_requirements', 'call_time', 'crew', 'foh_crew', 'stage_crew', 'rider', 'notes'])),
   delete_show: forward('DELETE', a => {
     if (!Number.isInteger(a.event_id)) throw new ToolError('event_id must be a whole number')
     return `/api/events/${a.event_id}`
@@ -311,7 +368,7 @@ async function handleMcp(c: Ctx) {
   if (method === 'tools/list') return reply({ tools: TOOLS })
   if (method === 'tools/call') {
     const handler = Object.hasOwn(HANDLERS, params?.name) ? HANDLERS[params.name] : undefined
-    if (!handler) return fail(-32602, 'Unknown tool')
+    if (!handler) return fail(-32602, `Unknown tool "${params?.name}". Available: ${Object.keys(HANDLERS).join(', ')}`)
     const respond = (text: string, isError: boolean) => reply({ content: [{ type: 'text', text }], isError })
     try {
       return respond(JSON.stringify(await handler(c, params.arguments || {}, linkId)), false)
@@ -340,6 +397,13 @@ async function handleRest(c: Ctx, tool: string, args: Args) {
 
 export function setupAgentConnector(app: Hono<any>) {
   siteApp = app
+  app.get('/api/agent', c => c.json({
+    name: 'NCPA Sound Calendar',
+    guide: `${new URL(c.req.url).origin}/static/AGENT_API.md`,
+    connector: `${new URL(c.req.url).origin}/api/agent/mcp`,
+    auth: 'none',
+    tools: TOOLS.map(tool => ({ name: tool.name, description: tool.description }))
+  }))
   for (const prefix of ['/api/agent', '/api/agent/:key']) {
     app.get(`${prefix}/shows`, c => handleRest(c, 'list_shows', { start: c.req.query('start'), end: c.req.query('end') }))
     app.post(`${prefix}/add-show`, async c => handleRest(c, 'add_show', await c.req.json().catch(() => ({}))))

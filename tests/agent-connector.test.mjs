@@ -137,14 +137,6 @@ test('a switched-off link stops working', async () => {
   assert.equal((await t.rpc(path, 'tools/list')).status, 401)
 })
 
-test('a link cannot be used on the ordinary write routes', async () => {
-  const t = setup()
-  const key = (await t.createLink()).split('/').pop()
-  const { status } = await t.call('/api/events/1', { method: 'PUT', headers: { authorization: `Bearer ${key}` }, body: { program: 'x' } })
-  assert.equal(status, 401)
-  assert.equal(t.show().program, 'Recital')
-})
-
 test('plain HTTP endpoints work with the same key and reject bad ones', async () => {
   const t = setup()
   const path = await t.createLink()

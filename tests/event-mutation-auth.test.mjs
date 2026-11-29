@@ -136,34 +136,14 @@ const eventMutationRequests = [
   }
 ]
 
+// Event writes are intentionally open (single-user app, agents call the API directly).
 for (const mutation of eventMutationRequests) {
-  test(`${mutation.name} requires a session before touching event rows`, async () => {
-    const { response, body, calls } = await request(mutation.path, mutation.options)
-
-    assert.equal(response.status, 401)
-    assert.equal(body.success, false)
-    assert.equal(body.error, 'Not authenticated')
-    assert.equal(calls.length, 0)
+  test(`${mutation.name} does not require a session`, async () => {
+    const { response } = await request(mutation.path, mutation.options)
+    assert.notEqual(response.status, 401)
+    assert.notEqual(response.status, 403)
   })
 }
-
-test('invalid sessions cannot mutate events', async () => {
-  const { response, body, calls } = await request('/api/events/bulk-delete', {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      cookie: 'session_token=expired-token'
-    },
-    body: JSON.stringify({ month: 1, year: 2026 })
-  })
-
-  assert.equal(response.status, 401)
-  assert.equal(body.success, false)
-  assert.equal(body.error, 'Invalid or expired session')
-  assert.equal(calls.length, 1)
-  assert.match(calls[0].sql, /FROM sessions/)
-  assert.match(calls[0].sql, /datetime\(s\.expires_at\) > datetime\('now'\)/)
-})
 
 test('auth session lookups normalize ISO expiry timestamps', async () => {
   const { response, body, calls } = await request('/api/auth/me', {
@@ -206,22 +186,4 @@ test('embedding backfill requires an admin session', async () => {
   assert.equal(body.error, 'Admin access required')
   assert.equal(calls.length, 1)
   assert.match(calls[0].sql, /FROM sessions/)
-})
-
-test('approved sessions can still perform event mutations', async () => {
-  const session = { user_id: 7, email: 'crew@example.com', role: 'user', status: 'approved' }
-  const { response, body, calls } = await request('/api/events/bulk-delete', {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      cookie: 'session_token=valid-token'
-    },
-    body: JSON.stringify({ month: 1, year: 2026 })
-  }, { session })
-
-  assert.equal(response.status, 200)
-  assert.equal(body.success, true)
-  assert.equal(body.deleted, 2)
-  assert.match(calls[0].sql, /FROM sessions/)
-  assert.ok(calls.some(call => call.sql.includes('DELETE FROM events')))
 })

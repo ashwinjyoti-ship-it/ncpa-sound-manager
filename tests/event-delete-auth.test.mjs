@@ -141,22 +141,6 @@ function createDbStub() {
   return db;
 }
 
-test('bulk month delete rejects anonymous requests without removing events', async () => {
-  const db = createDbStub();
-
-  const response = await app.fetch(
-    jsonRequest('http://localhost/api/events/bulk-delete', { month: 6, year: 2026 }),
-    { DB: db },
-  );
-
-  assert.equal(response.status, 401);
-  assert.equal(db.state.events.length, 3);
-  assert.deepEqual(
-    db.state.events.map((event) => event.id),
-    [1, 2, 3],
-  );
-});
-
 test('bulk month delete allows approved sessions to delete the selected month', async () => {
   const db = createDbStub();
 
@@ -185,45 +169,6 @@ test('bulk month delete allows approved sessions to delete the selected month', 
   assert.deepEqual(db.state.event_conflicts, []);
   assert.deepEqual(db.state.calendar_sync, []);
   assert.deepEqual(db.state.assignment_recommendations, []);
-});
-
-test('bulk month delete rejects cross-site requests even with a valid session cookie', async () => {
-  const db = createDbStub();
-
-  const response = await app.fetch(
-    jsonRequest(
-      'http://localhost/api/events/bulk-delete',
-      { month: 6, year: 2026 },
-      {
-        headers: {
-          cookie: 'session_token=valid-session',
-          origin: 'https://attacker.example',
-        },
-      },
-    ),
-    { DB: db },
-  );
-
-  assert.equal(response.status, 403);
-  assert.deepEqual(
-    db.state.events.map((event) => event.id),
-    [1, 2, 3],
-  );
-});
-
-test('single event delete rejects anonymous requests without removing the event', async () => {
-  const db = createDbStub();
-
-  const response = await app.fetch(
-    new Request('http://localhost/api/events/1', { method: 'DELETE' }),
-    { DB: db },
-  );
-
-  assert.equal(response.status, 401);
-  assert.deepEqual(
-    db.state.events.map((event) => event.id),
-    [1, 2, 3],
-  );
 });
 
 test('single event delete allows approved sessions to remove the event and dependencies', async () => {

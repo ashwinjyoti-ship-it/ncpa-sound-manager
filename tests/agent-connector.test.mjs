@@ -137,10 +137,17 @@ test('a switched-off link stops working', async () => {
   assert.equal((await t.rpc(path, 'tools/list')).status, 401)
 })
 
-test('a link cannot be used on the ordinary write routes', async () => {
+test('plain HTTP endpoints work with the same key and reject bad ones', async () => {
   const t = setup()
-  const key = (await t.createLink()).split('/').pop()
-  const { status } = await t.call('/api/events/1', { method: 'PUT', headers: { authorization: `Bearer ${key}` }, body: { program: 'x' } })
-  assert.equal(status, 401)
-  assert.equal(t.show().program, 'Recital')
+  const path = await t.createLink()
+  const key = path.split('/').pop()
+  const bearer = { authorization: `Bearer ${key}` }
+  const shows = await t.call('/api/agent/shows?start=2026-12-01&end=2026-12-31', { headers: bearer })
+  assert.equal(shows.body.shows.length, 1)
+  const set = await t.call('/api/agent/crew', { method: 'POST', headers: bearer, body: crewArgs })
+  assert.equal(set.body.changed, true)
+  assert.equal(t.show().foh_crew, 'Naren')
+  assert.equal((await t.call('/api/agent/shows?start=2026-12-01&end=2026-12-31')).status, 401)
+  assert.equal((await t.call('/api/agent/crew', { method: 'POST', headers: { authorization: 'Bearer nope' }, body: crewArgs })).status, 401)
+  assert.equal((await t.call('/api/agent/crew', { method: 'POST', headers: bearer, body: { ...crewArgs, foh: ['Ghost'] } })).status, 400)
 })

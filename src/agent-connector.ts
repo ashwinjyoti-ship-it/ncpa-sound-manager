@@ -201,7 +201,26 @@ async function handleMcp(c: Ctx) {
   return fail(-32601, 'Method not found')
 }
 
+// Plain-HTTP twins of the MCP tools, for agents that just call URLs.
+// Same key (Bearer header or /:key in the path), same narrow powers.
+async function handleRest(c: Ctx, tool: string, args: Args) {
+  const linkId = await findLink(c)
+  if (linkId === null) return c.json({ success: false, error: 'Unknown or revoked agent link' }, 401)
+  try {
+    return c.json({ success: true, ...(await HANDLERS[tool](c, args, linkId) as object) })
+  } catch (error) {
+    if (error instanceof ToolError) return c.json({ success: false, error: error.message }, 400)
+    console.error('agent REST tool failed:', error)
+    return c.json({ success: false, error: 'The calendar could not complete that request' }, 500)
+  }
+}
+
 export function setupAgentConnector(app: Hono<any>) {
+  for (const prefix of ['/api/agent', '/api/agent/:key']) {
+    app.get(`${prefix}/shows`, c => handleRest(c, 'list_shows', { start: c.req.query('start'), end: c.req.query('end') }))
+    app.post(`${prefix}/crew`, async c => handleRest(c, 'set_crew', await c.req.json().catch(() => ({}))))
+    app.post(`${prefix}/maintenance-day`, async c => handleRest(c, 'add_maintenance_day', await c.req.json().catch(() => ({}))))
+  }
   app.post('/api/agent/mcp', handleMcp)
   app.post('/api/agent/mcp/:key', handleMcp)
   app.get('/api/agent/mcp', c => c.body(null, 405))

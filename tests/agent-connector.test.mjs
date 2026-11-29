@@ -84,7 +84,7 @@ test('a wrong key cannot read or write', async () => {
   await t.createLink()
   const { status } = await t.rpc(`/api/agent/mcp/${'0'.repeat(64)}`, 'tools/call', { name: 'set_crew', arguments: crewArgs })
   assert.equal(status, 401)
-  assert.equal((await t.rpc('/api/agent/mcp', 'tools/list')).status, 401)
+  assert.equal((await t.rpc('/api/agent/mcp', 'tools/list')).status, 200) // no key at all is open access
   assert.equal(t.show().crew, null)
 })
 
@@ -92,7 +92,7 @@ test('the key works as a Bearer token and lists its tools', async () => {
   const t = setup()
   const key = (await t.createLink()).split('/').pop()
   const { body } = await t.rpc('/api/agent/mcp', 'tools/list', undefined, { authorization: `Bearer ${key}` })
-  assert.deepEqual(body.result.tools.map(x => x.name), ['list_shows', 'set_crew', 'update_show', 'add_maintenance_day'])
+  assert.deepEqual(body.result.tools.map(x => x.name), ['list_shows', 'set_crew', 'update_show', 'add_show', 'delete_show', 'set_crew_bulk', 'assign_crew_bulk', 'set_status', 'import_shows', 'delete_month', 'add_maintenance_day'])
 })
 
 test('set_crew writes only crew, logs once, and repeats safely', async () => {
@@ -147,7 +147,7 @@ test('plain HTTP endpoints work with the same key and reject bad ones', async ()
   const set = await t.call('/api/agent/crew', { method: 'POST', headers: bearer, body: crewArgs })
   assert.equal(set.body.changed, true)
   assert.equal(t.show().foh_crew, 'Naren')
-  assert.equal((await t.call('/api/agent/shows?start=2026-12-01&end=2026-12-31')).status, 401)
+  assert.equal((await t.call('/api/agent/shows?start=2026-12-01&end=2026-12-31')).status, 200) // keyless is open
   assert.equal((await t.call('/api/agent/crew', { method: 'POST', headers: { authorization: 'Bearer nope' }, body: crewArgs })).status, 401)
   assert.equal((await t.call('/api/agent/crew', { method: 'POST', headers: bearer, body: { ...crewArgs, foh: ['Ghost'] } })).status, 400)
 })
@@ -162,4 +162,24 @@ test('update_show changes only the fields sent', async () => {
   assert.equal((await t.tool(path, 'update_show', { event_id: 99, call_time: '1' })).isError, true)
   assert.equal((await t.tool(path, 'update_show', { event_id: 1 })).isError, true)
   assert.equal((await t.tool(path, 'update_show', { event_id: 1, event_date: 'bad' })).isError, true)
+})
+
+test('add_show adds a show and checks required fields', async () => {
+  const t = setup()
+  const path = await t.createLink()
+  const ok = await t.tool(path, 'add_show', { event_date: '2026-12-09', program: 'Jazz Night', venue: 'Experimental', call_time: '17:00', foh_crew: 'Naren' })
+  assert.equal(ok.data.added, true)
+  const row = t.sqlite.prepare('SELECT * FROM events WHERE id = ?').get(ok.data.event_id)
+  assert.deepEqual([row.program, row.venue, row.call_time, row.foh_crew, row.crew], ['Jazz Night', 'Experimental', '17:00', 'Naren', 'Naren'])
+  assert.equal((await t.tool(path, 'add_show', { event_date: '2026-12-09', program: 'x' })).isError, true)
+  assert.equal((await t.tool(path, 'add_show', { event_date: 'bad', program: 'x', venue: 'y' })).isError, true)
+})
+
+test('no key needed, and bulk tools reuse the site routes', async () => {
+  const t = setup()
+  const { body } = await t.rpc('/api/agent/mcp', 'tools/call', { name: 'set_crew_bulk', arguments: { event_ids: [1], foh_crew: 'Naren', stage_crew: 'NS' } })
+  assert.equal(body.result.isError, false, body.result.content[0].text)
+  assert.equal(t.show().foh_crew, 'Naren')
+  const bad = await t.rpc('/api/agent/mcp', 'tools/call', { name: 'set_crew_bulk', arguments: { event_ids: 'x' } })
+  assert.equal(bad.body.result.isError, true)
 })

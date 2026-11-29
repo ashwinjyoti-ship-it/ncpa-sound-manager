@@ -56,6 +56,41 @@ const TOOLS = [
     }
   },
   {
+    name: 'add_show',
+    description: 'Add a new show. event_date (YYYY-MM-DD), program and venue are required. Optional: team, sound_requirements, call_time, rider, notes, foh_crew, stage_crew (crew names comma separated).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        event_date: { type: 'string' }, program: { type: 'string' }, venue: { type: 'string' }, team: { type: 'string' },
+        sound_requirements: { type: 'string' }, call_time: { type: 'string' }, rider: { type: 'string' }, notes: { type: 'string' },
+        foh_crew: { type: 'string' }, stage_crew: { type: 'string' }
+      },
+      required: ['event_date', 'program', 'venue']
+    }
+  },
+  { name: 'delete_show', description: 'Delete one show (and its conflict/sync rows).', inputSchema: { type: 'object', properties: { event_id: { type: 'integer' } }, required: ['event_id'] } },
+  {
+    name: 'set_crew_bulk',
+    description: 'Set FOH and stage crew on several shows at once (replaces their crew). foh_crew and stage_crew are comma separated text.',
+    inputSchema: { type: 'object', properties: { event_ids: { type: 'array', items: { type: 'integer' } }, foh_crew: { type: 'string' }, stage_crew: { type: 'string' } }, required: ['event_ids'] }
+  },
+  {
+    name: 'assign_crew_bulk',
+    description: 'Set the combined crew text on several shows at once.',
+    inputSchema: { type: 'object', properties: { event_ids: { type: 'array', items: { type: 'integer' } }, crew: { type: 'string' } }, required: ['event_ids', 'crew'] }
+  },
+  {
+    name: 'set_status',
+    description: 'Set status (draft, confirmed, in_progress, completed, cancelled) on several shows.',
+    inputSchema: { type: 'object', properties: { event_ids: { type: 'array', items: { type: 'integer' } }, status: { type: 'string' } }, required: ['event_ids', 'status'] }
+  },
+  {
+    name: 'import_shows',
+    description: 'Add many shows at once. events is a list of objects with event_date, program, venue and optional team, sound_requirements, call_time, crew, foh_crew, stage_crew, rider, notes.',
+    inputSchema: { type: 'object', properties: { events: { type: 'array', items: { type: 'object' } } }, required: ['events'] }
+  },
+  { name: 'delete_month', description: 'Delete every show in a month. Use carefully.', inputSchema: { type: 'object', properties: { month: { type: 'integer' }, year: { type: 'integer' } }, required: ['month', 'year'] } },
+  {
     name: 'add_maintenance_day',
     description: 'Add a Maintenance and Cleaning record for a date. Does nothing if that date already has one.',
     inputSchema: {
@@ -164,6 +199,27 @@ async function updateShow(c: Ctx, args: Args, linkId: number) {
   return { event_id: show.id, updated: fields }
 }
 
+const NEW_SHOW_FIELDS = ['team', 'sound_requirements', 'call_time', 'rider', 'notes', 'foh_crew', 'stage_crew']
+
+async function addShow(c: Ctx, args: Args, linkId: number) {
+  const date = requireDate(args.event_date, 'event_date')
+  for (const key of ['program', 'venue']) {
+    if (typeof args[key] !== 'string' || !(args[key] as string).trim()) throw new ToolError(`${key} is required`)
+  }
+  const extra = NEW_SHOW_FIELDS.filter(key => typeof args[key] === 'string' && (args[key] as string).trim() !== '')
+  const columns = ['event_date', 'program', 'venue', ...extra]
+  const values: unknown[] = [date, (args.program as string).trim(), (args.venue as string).trim(), ...extra.map(key => (args[key] as string).trim())]
+  const crew = [args.foh_crew, args.stage_crew].filter((v): v is string => typeof v === 'string' && v.trim() !== '').map(v => v.trim()).join(', ')
+  if (crew) { columns.push('crew'); values.push(crew) }
+  columns.push('requirements_updated', 'source')
+  values.push(extra.includes('sound_requirements') ? 1 : 0, 'manual')
+  const marks = columns.map(() => '?').join(', ')
+  const inserted = await c.env.DB.prepare(`INSERT INTO events (${columns.join(', ')}) VALUES (${marks})`).bind(...values).run()
+  const id = Number(inserted.meta.last_row_id)
+  await broadcastUpsertByIds(c.env, c.env.DB, [id])
+  return { event_id: id, added: true }
+}
+
 async function addMaintenanceDay(c: Ctx, args: Args, linkId: number) {
   const date = requireDate(args.event_date, 'event_date')
   const crew = await buildCrew(c.env.DB, args)
@@ -182,16 +238,45 @@ async function addMaintenanceDay(c: Ctx, args: Args, linkId: number) {
   return { event_id: id, added: true }
 }
 
+// Tools that call the site's own routes, so the connector always does exactly
+// what the website API does (and cannot drift from it).
+let siteApp: Hono<any> | null = null
+function forward(method: string, path: (a: Args) => string, body: (a: Args) => unknown = () => undefined) {
+  return async (c: Ctx, args: Args) => {
+    const payload = body(args)
+    const response = await siteApp!.fetch(new Request(new URL(path(args), c.req.url), {
+      method, headers: { 'content-type': 'application/json' }, body: payload === undefined ? undefined : JSON.stringify(payload)
+    }), c.env, (() => { try { return c.executionCtx } catch { return undefined } })())
+    const result: any = await response.json().catch(() => ({}))
+    if (!response.ok || result.success === false) throw new ToolError(result.error || `Request failed (${response.status})`)
+    return result
+  }
+}
+const needIds = (args: Args) => {
+  if (!Array.isArray(args.event_ids) || !args.event_ids.length || !args.event_ids.every(Number.isInteger)) throw new ToolError('event_ids must be a list of whole numbers')
+  return args.event_ids
+}
+
 const HANDLERS: Record<string, (c: Ctx, args: Args, linkId: number) => Promise<unknown>> = {
   list_shows: listShows,
   set_crew: setCrew,
   update_show: updateShow,
+  add_show: addShow,
+  delete_show: forward('DELETE', a => {
+    if (!Number.isInteger(a.event_id)) throw new ToolError('event_id must be a whole number')
+    return `/api/events/${a.event_id}`
+  }),
+  set_crew_bulk: forward('PUT', () => '/api/events/bulk-crew', a => ({ ids: needIds({ event_ids: a.event_ids }), foh_crew: a.foh_crew ?? '', stage_crew: a.stage_crew ?? '' })),
+  assign_crew_bulk: forward('POST', () => '/api/events/bulk-assign', a => ({ eventIds: needIds(a), crew: a.crew })),
+  set_status: forward('POST', () => '/api/events/update-status', a => ({ eventIds: needIds(a), status: a.status })),
+  import_shows: forward('POST', () => '/api/events/bulk', a => ({ events: a.events, source: 'manual' })),
+  delete_month: forward('POST', () => '/api/events/bulk-delete', a => ({ month: a.month, year: a.year })),
   add_maintenance_day: addMaintenanceDay
 }
 
 async function findLink(c: Ctx): Promise<number | null> {
   const key = c.req.param('key') || c.req.header('Authorization')?.match(/^Bearer (.+)$/)?.[1]
-  if (!key) return null
+  if (!key) return 0 // no key given: open access (single-user app); changes are logged as link 0
   const link = await c.env.DB.prepare(
     'SELECT id FROM agent_links WHERE key_hash = ? AND revoked_at IS NULL'
   ).bind(await sha256(key)).first<{ id: number }>()
@@ -254,8 +339,10 @@ async function handleRest(c: Ctx, tool: string, args: Args) {
 }
 
 export function setupAgentConnector(app: Hono<any>) {
+  siteApp = app
   for (const prefix of ['/api/agent', '/api/agent/:key']) {
     app.get(`${prefix}/shows`, c => handleRest(c, 'list_shows', { start: c.req.query('start'), end: c.req.query('end') }))
+    app.post(`${prefix}/add-show`, async c => handleRest(c, 'add_show', await c.req.json().catch(() => ({}))))
     app.post(`${prefix}/update-show`, async c => handleRest(c, 'update_show', await c.req.json().catch(() => ({}))))
     app.post(`${prefix}/crew`, async c => handleRest(c, 'set_crew', await c.req.json().catch(() => ({}))))
     app.post(`${prefix}/maintenance-day`, async c => handleRest(c, 'add_maintenance_day', await c.req.json().catch(() => ({}))))

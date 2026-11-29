@@ -43,6 +43,19 @@ const TOOLS = [
     }
   },
   {
+    name: 'update_show',
+    description: 'Change any fields on one show. Send event_id plus only the fields to change: event_date, program, venue, team, sound_requirements, call_time, rider, notes, foh_crew, stage_crew, crew (text; crew names are comma separated). Other fields stay as they are.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        event_id: { type: 'integer' }, event_date: { type: 'string' }, program: { type: 'string' }, venue: { type: 'string' },
+        team: { type: 'string' }, sound_requirements: { type: 'string' }, call_time: { type: 'string' },
+        rider: { type: 'string' }, notes: { type: 'string' }, foh_crew: { type: 'string' }, stage_crew: { type: 'string' }, crew: { type: 'string' }
+      },
+      required: ['event_id']
+    }
+  },
+  {
     name: 'add_maintenance_day',
     description: 'Add a Maintenance and Cleaning record for a date. Does nothing if that date already has one.',
     inputSchema: {
@@ -127,6 +140,30 @@ async function setCrew(c: Ctx, args: Args, linkId: number) {
   return { event_id: show.id, event_date: date, program: show.program, changed, before, after }
 }
 
+const SHOW_FIELDS = ['event_date', 'program', 'venue', 'team', 'sound_requirements', 'call_time', 'rider', 'notes', 'foh_crew', 'stage_crew', 'crew']
+
+async function updateShow(c: Ctx, args: Args, linkId: number) {
+  if (!Number.isInteger(args.event_id)) throw new ToolError('event_id must be a whole number')
+  const fields = SHOW_FIELDS.filter(key => Object.prototype.hasOwnProperty.call(args, key))
+  if (!fields.length) throw new ToolError('Send at least one field to change')
+  for (const key of fields) {
+    const value = args[key]
+    if (value !== null && typeof value !== 'string') throw new ToolError(`${key} must be text`)
+  }
+  if (fields.includes('event_date')) requireDate(args.event_date, 'event_date')
+  const show = await c.env.DB.prepare('SELECT id, event_date, program FROM events WHERE id = ?')
+    .bind(args.event_id).first<{ id: number; event_date: string; program: string }>()
+  if (!show) throw new ToolError('No show with that id')
+
+  const sets = fields.map(key => `${key} = ?`)
+  const values = fields.map(key => (args[key] as string | null) || null)
+  if (fields.includes('sound_requirements')) sets.push('requirements_updated = ' + (values[fields.indexOf('sound_requirements')] ? 1 : 0))
+  await c.env.DB.prepare(`UPDATE events SET ${sets.join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
+    .bind(...values, show.id).run()
+  await broadcastUpsertByIds(c.env, c.env.DB, [show.id])
+  return { event_id: show.id, updated: fields }
+}
+
 async function addMaintenanceDay(c: Ctx, args: Args, linkId: number) {
   const date = requireDate(args.event_date, 'event_date')
   const crew = await buildCrew(c.env.DB, args)
@@ -148,6 +185,7 @@ async function addMaintenanceDay(c: Ctx, args: Args, linkId: number) {
 const HANDLERS: Record<string, (c: Ctx, args: Args, linkId: number) => Promise<unknown>> = {
   list_shows: listShows,
   set_crew: setCrew,
+  update_show: updateShow,
   add_maintenance_day: addMaintenanceDay
 }
 
@@ -218,6 +256,7 @@ async function handleRest(c: Ctx, tool: string, args: Args) {
 export function setupAgentConnector(app: Hono<any>) {
   for (const prefix of ['/api/agent', '/api/agent/:key']) {
     app.get(`${prefix}/shows`, c => handleRest(c, 'list_shows', { start: c.req.query('start'), end: c.req.query('end') }))
+    app.post(`${prefix}/update-show`, async c => handleRest(c, 'update_show', await c.req.json().catch(() => ({}))))
     app.post(`${prefix}/crew`, async c => handleRest(c, 'set_crew', await c.req.json().catch(() => ({}))))
     app.post(`${prefix}/maintenance-day`, async c => handleRest(c, 'add_maintenance_day', await c.req.json().catch(() => ({}))))
   }

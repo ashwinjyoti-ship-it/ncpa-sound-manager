@@ -88,11 +88,20 @@ test('a wrong key cannot read or write', async () => {
   assert.equal(t.show().crew, null)
 })
 
-test('the key works as a Bearer token and lists its tools', async () => {
+test('the key works as a Bearer token and every listed tool has a handler', async () => {
   const t = setup()
   const key = (await t.createLink()).split('/').pop()
   const { body } = await t.rpc('/api/agent/mcp', 'tools/list', undefined, { authorization: `Bearer ${key}` })
-  assert.deepEqual(body.result.tools.map(x => x.name), ['list_shows', 'set_crew', 'update_show', 'add_show', 'delete_show', 'set_crew_bulk', 'assign_crew_bulk', 'set_status', 'import_shows', 'delete_month', 'add_maintenance_day'])
+  const names = body.result.tools.map(x => x.name)
+  assert.equal(new Set(names).size, names.length)
+  for (const name of ['list_shows', 'find_shows', 'get_show', 'add_show', 'update_show', 'delete_show', 'list_crew', 'add_venue']) assert.ok(names.includes(name), name)
+  for (const tool of body.result.tools) {
+    assert.ok(tool.description.length > 15, `${tool.name} needs a description`)
+    const reply = await t.rpc('/api/agent/mcp', 'tools/call', { name: tool.name, arguments: {} })
+    assert.doesNotMatch(JSON.stringify(reply.body), /Unknown tool/, `${tool.name} has no handler`)
+  }
+  const unknown = await t.rpc('/api/agent/mcp', 'tools/call', { name: 'nope', arguments: {} })
+  assert.match(unknown.body.error.message, /Available: .*add_show/)
 })
 
 test('set_crew writes only crew, logs once, and repeats safely', async () => {
@@ -182,4 +191,30 @@ test('no key needed, and bulk tools reuse the site routes', async () => {
   assert.equal(t.show().foh_crew, 'Naren')
   const bad = await t.rpc('/api/agent/mcp', 'tools/call', { name: 'set_crew_bulk', arguments: { event_ids: 'x' } })
   assert.equal(bad.body.result.isError, true)
+})
+
+test('read and roster tools work without a key', async () => {
+  const t = setup()
+  const call = async (name, args) => {
+    const { body } = await t.rpc('/api/agent/mcp', 'tools/call', { name, arguments: args })
+    return { isError: body.result.isError, text: body.result.content[0].text }
+  }
+  const one = await call('get_show', { event_id: 1 })
+  assert.equal(one.isError, false, one.text)
+  assert.equal(JSON.parse(one.text).data.program, 'Recital')
+  assert.equal((await call('get_show', { event_id: 999 })).isError, true)
+  const added = await call('add_crew_member', { name: 'Zed' })
+  assert.equal(added.isError, false, added.text)
+  assert.ok(JSON.parse((await call('list_crew', {})).text).crew.some(m => m.name === 'Zed'))
+  const found = await call('find_shows', { dateFrom: '2026-12-01', dateTo: '2026-12-31' })
+  assert.equal(found.isError, false, found.text)
+  assert.equal((await call('check_availability', { dates: ['bad'] })).isError, true)
+})
+
+test('GET /api/agent lists the tools and the guide', async () => {
+  const t = setup()
+  const { status, body } = await t.call('/api/agent')
+  assert.equal(status, 200)
+  assert.ok(body.tools.length > 20)
+  assert.match(body.guide, /AGENT_API\.md$/)
 })
